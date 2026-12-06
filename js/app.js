@@ -316,6 +316,8 @@ async function loadTrack(i, autoplay = true, startAt = 0) {
     if (e.name === 'NeedPermission') {
       updateReconnect();
       if (autoplay) toast('Toca el aviso “Reconectar” para leer tu carpeta de música');
+    } else if (e.name === 'Timeout') {
+      toast(STUCK_MSG);
     } else if (autoplay) {
       toast(t.src ? 'Ese archivo ya no está en la carpeta (¿se sacó la tarjeta?). Prueba “Volver a escanear”.' : 'No se encontró el archivo');
     }
@@ -327,7 +329,7 @@ async function loadTrack(i, autoplay = true, startAt = 0) {
   currentUrl = URL.createObjectURL(blob);
   audio.src = currentUrl;
   if (startAt > 0) audio.addEventListener('loadedmetadata', () => { audio.currentTime = startAt; }, { once: true });
-  if (autoplay) audio.play().catch(() => {});
+  if (autoplay) playNow();
   saveSession();
 }
 
@@ -361,10 +363,18 @@ function shuffleArray(a) {
   return a;
 }
 
+// Reproduce y, si el celular no deja, dice por qué en vez de quedarse callado.
+function playNow() {
+  audio.play().catch((e) => {
+    if (e?.name === 'AbortError') return; // se cambió de canción a mitad de carga: normal
+    console.warn(e);
+    toast(e?.name === 'NotSupportedError' ? 'Este archivo no se puede reproducir (¿está dañado?)' : `No se pudo reproducir: ${e?.message || e}`);
+  });
+}
 function togglePlay() {
   if (!state.queue.length) return;
   if (!audio.src) { loadTrack(Math.max(0, state.index)); return; }
-  if (audio.paused) audio.play().catch(() => {}); else audio.pause();
+  if (audio.paused) playNow(); else audio.pause();
 }
 function next(auto = false) {
   if (!state.queue.length) return;
@@ -1033,8 +1043,14 @@ async function importFiles(fileList) {
 const canLink = typeof window.showDirectoryPicker === 'function';
 const dirCache = new Map(); // "srcId/dir/sub" -> FileSystemDirectoryHandle
 
+const STUCK_MSG = 'La carpeta de música no responde. Ve a Carpetas enlazadas → tu carpeta → “Volver a elegir la carpeta”.';
 async function hasPermission(s) {
-  try { return (await s.handle.queryPermission({ mode: 'read' })) === 'granted'; } catch { return false; }
+  let r;
+  try { r = await withTimeout(s.handle.queryPermission({ mode: 'read' }), 6000, 'La carpeta de música'); } catch (e) {
+    if (e.name === 'Timeout') throw e;
+    return false;
+  }
+  return r === 'granted';
 }
 async function askPermission(s) {
   try { return (await s.handle.requestPermission({ mode: 'read' })) === 'granted'; } catch { return false; }
@@ -1052,23 +1068,26 @@ async function getTrackFile(t, interactive = false) {
     }
     updateReconnect();
   }
-  const parts = t.path.split('/');
-  const name = parts.pop();
-  let key = t.src;
-  let dir = s.handle;
-  for (const p of parts) {
-    key += '/' + p;
-    let h = dirCache.get(key);
-    if (!h) { h = await dir.getDirectoryHandle(p); dirCache.set(key, h); }
-    dir = h;
-  }
-  return (await dir.getFileHandle(name)).getFile();
+  const read = async () => {
+    const parts = t.path.split('/');
+    const name = parts.pop();
+    let key = t.src;
+    let dir = s.handle;
+    for (const p of parts) {
+      key += '/' + p;
+      let h = dirCache.get(key);
+      if (!h) { h = await dir.getDirectoryHandle(p); dirCache.set(key, h); }
+      dir = h;
+    }
+    return (await dir.getFileHandle(name)).getFile();
+  };
+  return withTimeout(read(), 10000, 'La carpeta de música');
 }
 
 // Aviso "Reconectar": Chrome a veces pide de nuevo el permiso al reabrir la app.
 async function updateReconnect() {
   let missing = 0;
-  for (const s of state.sources.values()) if (!(await hasPermission(s))) missing++;
+  for (const s of state.sources.values()) if (!(await hasPermission(s).catch(() => true))) missing++;
   ui.reconnect.hidden = !missing;
 }
 async function reconnectAll() {
@@ -1173,6 +1192,25 @@ async function scanSource(s) {
   finishImport(r);
 }
 
+// Cuando el enlace a la carpeta se daña (p. ej. tras sacar o volver a copiar la tarjeta), se elige de nuevo
+// la misma carpeta. Las canciones conservan favoritos y listas si siguen en la misma ruta dentro de ella.
+async function relinkSource(s) {
+  if (importing) { toast('Ya hay una importación en curso'); return; }
+  let handle;
+  try {
+    handle = await window.showDirectoryPicker({ mode: 'read' });
+  } catch (e) {
+    if (e?.name !== 'AbortError') { console.error(e); toast('No se pudo abrir esa carpeta.'); }
+    return;
+  }
+  s.handle = handle;
+  s.name = handle.name;
+  await db.put('sources', s);
+  dirCache.clear();
+  updateReconnect();
+  scanSource(s);
+}
+
 async function removeSource(s) {
   const ids = [...state.tracks.values()].filter((t) => t.src === s.id).map((t) => t.id);
   const ok = await dialog({
@@ -1201,6 +1239,7 @@ function sourceMenu(s) {
   const when = s.lastScan ? `escaneada el ${new Date(s.lastScan).toLocaleDateString('es')}` : 'sin escanear';
   sheet(s.name, [
     { icon: 'search', label: 'Volver a escanear (buscar canciones nuevas)', now: true, action: () => scanSource(s) },
+    canLink && { icon: 'folder', label: 'Volver a elegir la carpeta (si no suena)', now: true, action: () => relinkSource(s) },
     { icon: 'delete', label: 'Quitar esta carpeta', danger: true, action: () => removeSource(s) },
   ], `${plural(count, 'canción', 'canciones')} · ${when}`);
 }
@@ -1628,7 +1667,13 @@ function showPlayer(on) {
 // ================= arranque =================
 const stage = (name) => { window.__gipotifyStage = name; };
 // Si algo del celular (biblioteca, tarjeta SD) no responde, no esperar para siempre.
-const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no respondió en ${ms / 1000} s`)), ms))]);
+function withTimeout(p, ms, what) {
+  let timer;
+  const t = new Promise((_, rej) => {
+    timer = setTimeout(() => rej(Object.assign(new Error(`${what}: no respondió en ${ms / 1000} s`), { name: 'Timeout' })), ms);
+  });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
+}
 
 async function init() {
   stage('preparando la pantalla');
@@ -1662,7 +1707,7 @@ async function init() {
   render(true);
   window.__gipotifyReady = true;
   // El permiso de la carpeta (tarjeta SD) se revisa después de mostrar la lista, para no bloquear la pantalla.
-  withTimeout(updateReconnect(), 8000, 'La carpeta de música').catch((e) => console.warn(e));
+  withTimeout(updateReconnect(), 8000, 'La carpeta de música').catch((e) => { console.warn(e); toast(STUCK_MSG); });
   if (state.tracks.size) requestPersist();
   setTimeout(fillDurations, 3000);
 }
