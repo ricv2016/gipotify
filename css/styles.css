@@ -289,3 +289,11 @@ body.has-mini #toast { bottom: calc(var(--tabs-h) + var(--mini-h) + var(--safe-b
   .cover.hero { width: 200px; height: 200px; }
   .actions { justify-content: flex-start; padding: 0 24px 14px; }
 }
+
+/* Arranque: mensaje mientras abre y aviso si algo falla (js/boot.js) */
+.boot-msg { padding: 40px 20px; text-align: center; color: var(--fg3); }
+.boot-fail { position: fixed; inset: 0; z-index: 9999; overflow: auto; padding: 32px 20px; background: var(--bg); color: var(--fg); display: flex; flex-direction: column; gap: 12px; }
+.boot-fail h2 { margin: 0; }
+.boot-fail pre { white-space: pre-wrap; word-break: break-word; background: var(--bg3); padding: 10px; border-radius: 8px; font-size: 13px; }
+.boot-fail .btn { padding: 12px 16px; border-radius: 999px; background: var(--bg3); }
+.boot-fail .btn.primary { background: var(--accent); color: var(--accent-fg); }

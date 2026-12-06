@@ -1626,7 +1626,12 @@ function showPlayer(on) {
 }
 
 // ================= arranque =================
+const stage = (name) => { window.__gipotifyStage = name; };
+// Si algo del celular (biblioteca, tarjeta SD) no responde, no esperar para siempre.
+const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`${what}: no respondió en ${ms / 1000} s`)), ms))]);
+
 async function init() {
+  stage('preparando la pantalla');
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn('SW', e));
   buildSearch();
   buildPlayerUI();
@@ -1638,8 +1643,10 @@ async function init() {
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
   });
 
+  stage('abriendo la biblioteca');
   try {
-    const [tracks, playlists, sources] = await Promise.all([db.getAll('tracks'), db.getAll('playlists'), db.getAll('sources')]);
+    const [tracks, playlists, sources] = await withTimeout(
+      Promise.all([db.getAll('tracks'), db.getAll('playlists'), db.getAll('sources')]), 8000, 'La biblioteca');
     tracks.forEach((t) => state.tracks.set(t.id, t));
     sources.forEach((s) => state.sources.set(s.id, s));
     state.playlists = playlists.sort((a, b) => a.created - b.created);
@@ -1649,11 +1656,14 @@ async function init() {
   }
   touch();
   navStack.push(location.hash || '#/songs');
-  await updateReconnect();
+  stage('mostrando las canciones');
   restoreSession();
   updateNowPlaying();
   render(true);
+  window.__gipotifyReady = true;
+  // El permiso de la carpeta (tarjeta SD) se revisa después de mostrar la lista, para no bloquear la pantalla.
+  withTimeout(updateReconnect(), 8000, 'La carpeta de música').catch((e) => console.warn(e));
   if (state.tracks.size) requestPersist();
   setTimeout(fillDurations, 3000);
 }
-init();
+init().catch((e) => window.__gipotifyFail?.('Gipotify tuvo un error al abrir', e?.stack || String(e)));
