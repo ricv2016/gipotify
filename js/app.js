@@ -1162,6 +1162,10 @@ async function scanSource(s) {
   const present = new Set();
   const ctx = newCtx(images);
   const r = { added: 0, updated: 0, removed: 0, skipped: 0, failed: 0, stopped: false };
+  // Canciones que ya están en la biblioteca pero enlazadas por otra carpeta (p. ej. un enlace viejo que dejó de
+  // funcionar): se pasan a esta carpeta, conservando favoritos y listas, en vez de saltarlas como repetidas.
+  const others = new Map([...state.tracks.values()].filter((t) => t.src && t.src !== s.id).map((t) => [`${t.fileName}|${t.size}`, t]));
+  const emptied = new Set();
   for (let i = 0; i < found.length; i++) {
     const { h, rel } = found[i];
     if (excluded.has(rel)) continue;
@@ -1172,6 +1176,15 @@ async function scanSource(s) {
       const old = mine.get(rel);
       // Sin cambios = mismo tamaño y misma fecha. Así se notan también los cambios solo de etiquetas (p. ej. el género).
       if (old && old.size === file.size && old.mtime === file.lastModified) { r.skipped++; continue; }
+      const moved = !old && others.get(`${file.name}|${file.size}`);
+      if (moved) {
+        others.delete(`${file.name}|${file.size}`);
+        emptied.add(moved.src);
+        Object.assign(moved, { src: s.id, path: rel, mtime: file.lastModified });
+        await db.put('tracks', moved);
+        r.updated++;
+        continue;
+      }
       if (!old && ctx.sigs.has(`${file.name}|${file.size}`)) { r.skipped++; continue; } // ya está (copiada o repetida)
       const extra = { src: s.id, path: rel, mtime: file.lastModified };
       if (old) Object.assign(extra, { id: old.id, fav: old.fav, addedAt: old.addedAt });
@@ -1186,6 +1199,14 @@ async function scanSource(s) {
     const gone = [...mine.values()].filter((t) => !present.has(t.path)).map((t) => t.id);
     if (gone.length) { await purgeTracks(gone); r.removed = gone.length; }
   }
+  // Enlaces viejos que se quedaron sin canciones: se quitan.
+  for (const id of emptied) {
+    if ([...state.tracks.values()].some((t) => t.src === id)) continue;
+    await db.del('sources', id).catch(() => {});
+    state.sources.delete(id);
+  }
+  dirCache.clear();
+  updateReconnect();
   s.lastScan = Date.now();
   await db.put('sources', s);
   await job.end();
