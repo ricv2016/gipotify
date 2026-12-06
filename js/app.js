@@ -1110,7 +1110,11 @@ async function linkFolder() {
     return;
   }
   for (const s of state.sources.values()) {
-    if (await s.handle.isSameEntry(handle).catch(() => false)) {
+    if (await withTimeout(s.handle.isSameEntry(handle), 5000, 'La carpeta').catch(() => false)) {
+      // Se guarda el enlace recién elegido: el viejo puede haber dejado de funcionar (p. ej. tras sacar la tarjeta).
+      s.handle = handle;
+      await db.put('sources', s);
+      dirCache.clear();
       toast('Esa carpeta ya estaba enlazada: la vuelvo a escanear');
       scanSource(s);
       return;
